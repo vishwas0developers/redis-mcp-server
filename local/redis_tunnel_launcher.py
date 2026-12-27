@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parent.parent
 SSH = r"C:\Windows\System32\OpenSSH\ssh.exe"
 TUNNEL_TIMEOUT_SECONDS = 20
 
-# Read stage. Left out: Search/JSON module tools, INFO and CLIENT LIST (@dangerous), and
+# Read stage (the default). Left out: Search/JSON module tools, INFO and CLIENT LIST (@dangerous), and
 # get_vector_from_hash (it can leave the shared client returning bytes for every tool).
 ALLOWED_TOOLS = (
     "dbsize",
@@ -32,6 +32,44 @@ ALLOWED_TOOLS = (
     "type",
     "xrange",
     "zrange",
+)
+
+# Added by REDIS_MCP_WRITE=true. set/hset/push/add tools can also issue EXPIRE (a zero or
+# negative time deletes the key): only the Redis ACL stops that without REDIS_MCP_DELETE.
+WRITE_TOOLS = (
+    "set",
+    "hset",
+    "lpush",
+    "rpush",
+    "sadd",
+    "zadd",
+    "xadd",
+    "json_set",
+    "json_get",
+    "publish",
+    "xgroup_create",
+    "xack",
+    "xreadgroup",
+    "info",
+    "get_indexes",
+    "get_index_info",
+    "get_indexed_keys_number",
+)
+
+# Added by REDIS_MCP_DELETE=true, only together with REDIS_MCP_WRITE=true
+DELETE_TOOLS = (
+    "delete",
+    "hdel",
+    "json_del",
+    "lpop",
+    "rpop",
+    "lrem",
+    "srem",
+    "zrem",
+    "xdel",
+    "xgroup_destroy",
+    "expire",
+    "rename",
 )
 
 REQUIRED = (
@@ -56,6 +94,16 @@ def read_config(env):
         raise ValueError("REDIS_MCP_REMOTE_PORT must be a port number")
     if not Path(env["REDIS_MCP_SSH_KEY"]).is_file():
         raise ValueError("REDIS_MCP_SSH_KEY does not point to a file")
+
+
+def allowed_tools(env):
+    def on(name):
+        return env.get(name, "").lower() == "true"
+
+    if not on("REDIS_MCP_WRITE"):
+        return ALLOWED_TOOLS
+    delete = DELETE_TOOLS if on("REDIS_MCP_DELETE") else ()
+    return ALLOWED_TOOLS + WRITE_TOOLS + delete
 
 
 def ssh_args(env, local_port):
@@ -89,7 +137,7 @@ def server_env(env, local_port):
         REDIS_HOST="127.0.0.1",
         REDIS_PORT=str(local_port),
         REDIS_CLUSTER_MODE="false",
-        MCP_REDIS_ALLOWED_TOOLS=",".join(ALLOWED_TOOLS),
+        MCP_REDIS_ALLOWED_TOOLS=",".join(allowed_tools(env)),
         # Blank disables the only tool that calls the internet
         MCP_DOCS_SEARCH_URL="",
         # Stops upstream reading any .env found in this or a parent folder

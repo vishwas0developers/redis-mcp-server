@@ -63,6 +63,8 @@ def setup(tmp_path):
         # Must be overridden by the launcher
         MCP_REDIS_ALLOWED_TOOLS="delete",
     )
+    env.pop("REDIS_MCP_WRITE", None)
+    env.pop("REDIS_MCP_DELETE", None)
     return tmp_path, driver, env
 
 
@@ -230,3 +232,48 @@ def test_server_env_overrides_inherited_settings(setup):
     assert "REDIS_ENTRAID_AUTH_FLOW" not in child
     assert child["MCP_DOCS_SEARCH_URL"] == ""
     assert child["PYTHON_DOTENV_DISABLED"] == "1"
+
+
+@pytest.mark.parametrize(
+    "write,delete,expected",
+    [
+        (None, None, "read"),
+        ("1", "true", "read"),
+        ("yes", None, "read"),
+        ("true ", None, "read"),
+        (None, "true", "read"),
+        ("TRUE", None, "write"),
+        ("true", "1", "write"),
+        ("true", "True", "delete"),
+    ],
+)
+def test_write_and_delete_modes(write, delete, expected):
+    env = {}
+    if write is not None:
+        env["REDIS_MCP_WRITE"] = write
+    if delete is not None:
+        env["REDIS_MCP_DELETE"] = delete
+    read = set(launcher.ALLOWED_TOOLS)
+    writes = read | set(launcher.WRITE_TOOLS)
+    tools = {
+        "read": read,
+        "write": writes,
+        "delete": writes | set(launcher.DELETE_TOOLS),
+    }[expected]
+    assert set(launcher.allowed_tools(env)) == tools
+
+
+@pytest.mark.parametrize("delete", ["", "true"])
+def test_write_mode_session_exposes_exactly_the_mode_tools(setup, delete):
+    _, driver, env = setup
+    env.update(REDIS_MCP_WRITE="true", REDIS_MCP_DELETE=delete)
+    process = start(driver, env)
+    try:
+        initialize(process)
+        listed = request(process, 2, "tools/list", {})["tools"]
+        # Also proves every name exists upstream: the server exits on an unknown one
+        assert sorted(t["name"] for t in listed) == sorted(launcher.allowed_tools(env))
+        assert ("delete" in {t["name"] for t in listed}) is bool(delete)
+    finally:
+        process.kill()
+        process.communicate(timeout=30)
